@@ -147,7 +147,7 @@ ul { margin: 0; padding: 0; list-style: none; }
 .hero-lede { margin-top: 18px; font-size: 17px; color: var(--ink-2); max-width: 56ch; }
 
 .metrics {
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px;
   margin: 40px 0 0;
 }
 .metric {
