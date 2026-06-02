@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Store Agent Runtime — a teardown of the BitGN Store controller</title>
+  <meta name="description" content="How the BitGN Store agent runtime works: one controller, visible ecom.* tools, task-scoped local.exec, model-visible skills, explicit compaction, and replayable JSONL traces. A technical teardown behind the fourth-place result." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Inline icon sprite. Inlined (not external) so it resolves under file://. -->
+  <svg width="0" height="0" class="sprite" aria-hidden="true" focusable="false" style="position:absolute">
+    <defs>
+      <g id="i-model"><circle cx="12" cy="12" r="7.5"/><path d="M12 7v5l3 2"/></g>
+      <g id="i-runtime"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8M8 12h8M8 15h5"/></g>
+      <g id="i-transcript"><path d="M6 4h9l3 3v13H6z"/><path d="M15 4v3h3"/><path d="M9 12h6M9 15h6"/></g>
+      <g id="i-store"><path d="M4 9l1.5-4h13L20 9"/><path d="M4 9v10h16V9"/><path d="M4 9h16"/><path d="M10 19v-5h4v5"/></g>
+      <g id="i-vm"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M9 20h6M12 16v4"/><path d="M8 9l2 2-2 2M13 13h3"/></g>
+      <g id="i-tool"><path d="M14.5 4.5a4 4 0 0 1-5.3 5.3L5 14l-1.5 4.5L8 17l4.2-4.2a4 4 0 0 0 5.3-5.3L15 10l-2-2z"/></g>
+      <g id="i-trace"><path d="M5 19V5"/><path d="M5 16l4-4 3 3 6-7"/><circle cx="9" cy="12" r="1"/><circle cx="12" cy="15" r="1"/></g>
+      <g id="i-flag"><path d="M6 21V4"/><path d="M6 5h11l-2 3 2 3H6"/></g>
+      <g id="i-input"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 5v14"/><path d="M11 10l2 2-2 2"/></g>
+    </defs>
+  </svg>
+
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header" id="siteHeader">
+    <div class="progress-track" aria-hidden="true"><span class="progress-bar" id="progressBar"></span></div>
+    <nav class="site-nav" aria-label="Article sections">
+      <a class="brand" href="#hero">
+        <span class="brand-dot" aria-hidden="true"></span>
+        Store Agent Runtime
+      </a>
+      <button class="nav-toggle" id="navToggle" aria-expanded="false" aria-controls="navList">
+        <span class="nav-toggle-label">Sections</span>
+        <span class="nav-toggle-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+      </button>
+      <ul class="nav-list" id="navList">
+        <li><a href="#runtime" data-nav>Runtime</a></li>
+        <li><a href="#store" data-nav>Store data plane</a></li>
+        <li><a href="#skills" data-nav>Skills</a></li>
+        <li><a href="#local" data-nav>Local code</a></li>
+        <li><a href="#context" data-nav>Context</a></li>
+        <li><a href="#traces" data-nav>Traces</a></li>
+        <li><a href="#postmortem" data-nav>Postmortem</a></li>
+        <li><a href="#next" data-nav>What's next</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="main">
+
+    <!-- 1. HERO -->
+    <section class="hero" id="hero" aria-labelledby="hero-title">
+      <div class="wrap">
+        <p class="eyebrow">BitGN E-commerce · Agent runtime</p>
+        <h1 id="hero-title">Store Agent Runtime</h1>
+        <p class="hero-sub">
+          One controller, visible Store tools, task-scoped code, and replayable JSONL
+          traces for BitGN Store.
+        </p>
+        <p class="hero-lede">
+          Fourth place came from a simple bet: do not hide meaning in the harness. Make
+          the model read, call tools, write code, cite evidence, and leave a trace.
+        </p>
+
+        <ul class="metrics" id="metrics" aria-label="Run result at a glance">
+          <li class="metric">
+            <span class="metric-value" data-count="4" data-suffix="th">4th</span>
+            <span class="metric-label">BitGN E-commerce (Accuracy)</span>
+          </li>
+          <li class="metric">
+            <span class="metric-value" data-count="100">100</span>
+            <span class="metric-label">tasks in the prod run analyzed</span>
+          </li>
+          <li class="metric">
+            <span class="metric-value" data-count="79">79</span>
+            <span class="metric-label">tasks scored 1.00</span>
+          </li>
+          <li class="metric">
+            <span class="metric-value" data-count="30">30</span>
+            <span class="metric-label">non-OK outcomes accepted: denials, clarifications, unsupported</span>
+          </li>
+        </ul>
+
+      </div>
+      <div class="hero-fade" aria-hidden="true"></div>
+    </section>
+
+    <!-- 2. RUNTIME — one task end to end (Full System Flow + Agent Runtime Loop, merged) -->
+    <section class="section" id="runtime" aria-labelledby="runtime-title" data-screen-label="Runtime">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="eyebrow">One task, end to end</p>
+          <h2 id="runtime-title">The Runtime Loop</h2>
+          <p class="section-lede">
+            One controller, one transcript. Watch a single task move through the runtime —
+            it declares a mode, loads skills, calls visible tools, validates mechanics, and
+            loops until a typed completion. Nothing is appended behind the model.
+          </p>
+        </header>
+
+        <div class="rt-player" id="rtPlayer" aria-label="Runtime walkthrough">
+          <div class="rt-rail-scroll">
+            <div class="rt-rail" id="rtRail" role="tablist" aria-label="Runtime stages">
+              <!-- stage nodes injected by runtime-player.js -->
+            </div>
+          </div>
+          <div class="rt-stage-wrap">
+            <div class="rt-stagehead" id="rtStageHead"><!-- step title + source injected --></div>
+            <div class="rt-stage" id="rtStage" aria-live="polite"><!-- per-step scene injected --></div>
+          </div>
+          <div class="rt-footer">
+            <p class="rt-caption" id="rtCaption" aria-live="polite"></p>
+            <div class="rt-controls" id="rtControls"><!-- transport controls injected --></div>
+          </div>
+        </div>
+
+        <p class="callout callout-runtime" style="margin-top:28px">
+          There is no hidden prompt rebuild in the live path. Root docs, evidence, skills,
+          tool errors, and final refs enter the model only through the transcript.
+        </p>
+      </div>
+    </section>
+
+    <!-- 4. STORE DATA PLANE -->
+    <section class="section" id="store" aria-labelledby="store-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="eyebrow">ecom.* over BitGN Store RPC</p>
+          <h2 id="store-title">Store Data Plane</h2>
+          <p class="section-lede">
+            Every Store fetch is a visible tool call. The model navigates, reads, runs
+            Store binaries, and mutates through one namespace, and the trace keeps each
+            step distinct.
+          </p>
+        </header>
+
+        <div class="store-flow" id="storeFlow" aria-label="Store data-plane flow">
+          <!-- store flow chips injected by app.js -->
+        </div>
+
+        <div class="filter-bar" id="toolFilters" role="group" aria-label="Filter tools by purpose">
+          <!-- filter buttons injected by app.js -->
+        </div>
+
+        <div class="tool-grid" id="toolGrid" aria-label="Store tool catalog">
+          <!-- tool cards injected by app.js -->
+        </div>
+
+        <ul class="fact-list">
+          <li><code>ecom.exec</code> wraps Store runtime binaries such as <code>/bin/sql</code>. The SQL stays visible in the transcript.</li>
+          <li><code>ecom.read</code> materializes files into the task mirror at their original paths.</li>
+          <li><code>ecom.exec</code> materializes stdout, stderr, and metadata under <code>/.tool-results/ecom-exec/</code>.</li>
+          <li>Completion refs are preserved from <code>ecom.report_completion</code>. The runtime does not repair or replace them.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 5. RUNTIME SKILLS -->
+    <section class="section section-alt" id="skills" aria-labelledby="skills-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="eyebrow">Method playbooks, not answer databases</p>
+          <h2 id="skills-title">Runtime Skills</h2>
+          <p class="section-lede">
+            Skills are method playbooks, not answer databases. The model loads them
+            through <code>skill.list</code> and <code>skill.read</code> after declaring a
+            generalized task mode. Their content becomes part of the transcript.
+          </p>
+        </header>
+
+        <div class="skills-method-flow" id="skillsMethodFlow" aria-label="Skill loading flow">
+          <!-- method flow injected by app.js -->
+        </div>
+
+        <div class="skills-layout">
+          <div class="mode-rail">
+            <p class="rail-label">Select a task mode</p>
+            <div class="mode-chips" id="modeChips" role="group" aria-label="Task modes">
+              <!-- mode chips injected by app.js -->
+            </div>
+            <div class="method-setup" id="methodSetup" aria-live="polite">
+              <!-- method setup steps injected by app.js -->
+            </div>
+          </div>
+          <div class="skill-grid" id="skillGrid" aria-label="Runtime skills">
+            <!-- skill cards injected by app.js -->
+          </div>
+        </div>
+
+        <div class="copy-pair">
+          <p class="callout callout-model">
+            The runtime does not classify by task id. The model declares the generalized
+            mode. The runtime then requires the visible method setup for that mode before
+            completion or mutation.
+          </p>
+          <p class="callout callout-context">
+            Skills are playbooks. They do not answer the task. The model still has to
+            verify with Store tools and code.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. LOCAL CODE EXECUTION -->
+    <section class="section" id="local" aria-labelledby="local-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="eyebrow">Deterministic compute over mirrored data</p>
+          <h2 id="local-title">Local Code Execution</h2>
+          <p class="section-lede">
+            Store data is fetched through <code>ecom.*</code> first. Then Python can run
+            inside <code>smolvm</code> over the mirrored artifacts. This gives the agent
+            deterministic computation without hiding Store access.
+          </p>
+        </header>
+
+        <p class="callout callout-runtime callout-strong">
+          Python can import the local <code>ecom</code> helper, but that helper reads only
+          mirrored transcript-visible artifacts. It is not a live Store RPC client.
+        </p>
+
+        <div class="local-layout">
+          <div class="local-flow-col">
+            <div class="local-toggle" id="localToggle" role="group" aria-label="Local execution data-flow stages">
+              <!-- toggle buttons injected by app.js -->
+            </div>
+            <div class="local-stage" id="localStage" aria-live="polite">
+              <!-- selected stage detail injected by app.js -->
+            </div>
+            <ul class="trust-legend" aria-label="Trust tiers">
+              <li><span class="trust-dot trust-protocol"></span> trusted protocol</li>
+              <li><span class="trust-dot trust-evidence"></span> untrusted evidence</li>
+              <li><span class="trust-dot trust-meta"></span> runtime-authored metadata</li>
+            </ul>
+          </div>
+
+          <figure class="code-panel">
+            <figcaption>
+              <span class="code-dot"></span><span class="code-dot"></span><span class="code-dot"></span>
+              <span class="code-name">local.exec · python</span>
+            </figcaption>
+            <pre><code id="localCode"></code></pre>
+            <p class="code-annotation">
+              The Store fetch already happened through visible <code>ecom.*</code>.
+              <code>local.exec</code> only computes over the materialized result.
+            </p>
+          </figure>
+        </div>
+
+        <ul class="chip-list" aria-label="Useful local computation">
+          <li>availability counts</li>
+          <li>joins over SQL output</li>
+          <li>fraud clustering</li>
+          <li>route / dispatch search</li>
+          <li>distance and time math</li>
+          <li>copy / drop ref tables</li>
+          <li>dedupe and candidate review</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 7. CONTEXT AND COMPACTION -->
+    <section class="section section-alt" id="context" aria-labelledby="context-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="eyebrow">Two mechanisms, both visible</p>
+          <h2 id="context-title">Context And Compaction</h2>
+          <p class="section-lede">
+            Small results stay raw. Large results are retained as raw artifacts while
+            the transcript receives a mechanical digest plus reopen instructions. If
+            the omitted rows matter, the agent can reopen, filter, or aggregate the
+            artifact through visible tools. If the transcript itself grows too large,
+            the runtime inserts a visible <code>&lt;compacted_state&gt;</code> message
+            that preserves facts, refs, inspected paths, dead ends, and trust boundaries.
+          </p>
+        </header>
+
+        <div class="context-mechanisms">
+          <article class="mech-card">
+            <h3><span class="mech-num">1</span> Per-tool result digest</h3>
+            <p class="mech-flow"><span class="pill pill-ok">small result</span> → raw <code>role=tool</code> message</p>
+            <p class="mech-flow"><span class="pill pill-warn">large result</span> → raw artifact retained → digest enters transcript → agent reopens or narrows if needed</p>
+            <p class="mech-note">
+              The digest is not the answer. It is a visible pointer: exact data is
+              preserved, but the model has to pull the relevant slice with
+              <code>local.exec</code> or a narrower <code>ecom</code> query.
+            </p>
+            <div class="mech-two-col">
+              <div>
+                <p class="mech-sub">The digest contains mechanical facts only</p>
+                <ul class="mini-list" id="digestContains"></ul>
+              </div>
+              <div>
+                <p class="mech-sub mech-sub-warn">The digest must not</p>
+                <ul class="mini-list mini-list-warn" id="digestMustNot"></ul>
+              </div>
+            </div>
+          </article>
+
+          <article class="mech-card">
+            <h3><span class="mech-num">2</span> Transcript-wide compaction</h3>
+            <p class="mech-flow">large transcript → compact older atomic message groups → insert visible <code>&lt;compacted_state&gt;</code> → continue next model turn</p>
+            <p class="mech-note">
+              Compaction operates on whole message groups: one assistant message plus all
+              of its tool results is one atomic unit. It never orphans a
+              <code>tool_call_id</code>, and it carries forward only refs the model has
+              already seen.
+            </p>
+          </article>
+        </div>
+
+        <div class="context-demo">
+          <div class="demo-head">
+            <p class="demo-title">As the transcript fills, switch the view</p>
+            <div class="view-toggle" id="contextViewToggle" role="group" aria-label="Transcript view mode">
+              <!-- view buttons injected by app.js -->
+            </div>
+          </div>
+          <div class="demo-body">
+            <div class="transcript-fill" id="transcriptFill" aria-hidden="true">
+              <!-- fake transcript rows injected by app.js -->
+            </div>
+            <div class="demo-view" id="contextView" aria-live="polite">
+              <!-- selected view content injected by app.js -->
+            </div>
+          </div>
+        </div>
+
+        <p class="callout callout-context">
+          Compaction is visible. Evidence handles survive. The model keeps working from
+          the transcript instead of a hidden rewritten prompt.
+        </p>
+      </div>
+    </section>
+
+    <!-- 8. TRACES AND REPLAY -->
+    <section class="section" id="traces" aria-labelledby="traces-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="eyebrow">Every decision has a transcript position</p>
+          <h2 id="traces-title">Traces And Replay</h2>
+          <p class="section-lede">
+            Tool calls, tool results, refs, completion metadata, ledger events, and
+            <code>ref_quality</code> diagnostics are preserved in the trace bundle. The
+            operator console replays them grouped by controller turn.
+          </p>
+        </header>
+
+        <ul class="artifact-list" id="artifactList" aria-label="Trace artifacts">
+          <!-- artifact chips injected by app.js -->
+        </ul>
+
+        <div class="replay" aria-label="Operator replay mock">
+          <div class="replay-bar" id="replayFilters" role="group" aria-label="Filter replay entries by kind">
+            <!-- replay filter buttons injected by app.js -->
+          </div>
+          <div class="replay-body">
+            <ol class="replay-turns" id="replayTurns" aria-label="Controller turns">
+              <!-- turns injected by app.js -->
+            </ol>
+            <div class="replay-call" id="replayCall" aria-live="polite">
+              <!-- selected tool call injected by app.js -->
+            </div>
+            <div class="replay-result" id="replayResult" aria-live="polite">
+              <!-- selected tool result + refs injected by app.js -->
+            </div>
+          </div>
+        </div>
+
+        <p class="callout callout-context">
+          The postmortem was possible because every decision had a transcript position.
+        </p>
+      </div>
+    </section>
+
+    <!-- 9. POSTMORTEM -->
+    <section class="section section-alt" id="postmortem" aria-labelledby="pm-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="eyebrow">100 tasks, honestly</p>
+          <h2 id="pm-title">Postmortem: What Broke After 100 Tasks</h2>
+          <p class="section-lede">
+            The failures were not one thing. Refs, availability counts, dispatch
+            optimization, mutation workflows, fraud completeness, provider empty
+            responses, and privacy boundaries all showed different failure modes.
+          </p>
+        </header>
+
+        <div class="dist-grid">
+          <figure class="dist-card">
+            <figcaption>External score distribution</figcaption>
+            <div class="stacked-bar" id="scoreBar" role="img" aria-label="Score distribution: 79 tasks at 1.00, 1 partial, 20 at 0.00."></div>
+            <ul class="dist-legend" id="scoreLegend"></ul>
+          </figure>
+          <figure class="dist-card">
+            <figcaption>Local outcome distribution</figcaption>
+            <div class="stacked-bar" id="outcomeBar" role="img" aria-label="Outcome distribution across 100 tasks."></div>
+            <ul class="dist-legend" id="outcomeLegend"></ul>
+          </figure>
+        </div>
+
+        <div class="pm-head">
+          <p class="rail-label">Root causes — actionable failure set: 21 tasks below 1.00, including 2 internal errors</p>
+          <div class="filter-bar filter-bar-tight" id="rootcauseFilters" role="group" aria-label="Filter root causes by type">
+            <!-- type filters injected by app.js -->
+          </div>
+        </div>
+
+        <div class="rootcause-grid" id="rootcauseGrid" aria-label="Root-cause categories">
+          <!-- root-cause cards injected by app.js -->
+        </div>
+      </div>
+    </section>
+
+    <!-- 10. WHAT WE WOULD IMPROVE NEXT -->
+    <section class="section" id="next" aria-labelledby="next-title">
+      <div class="wrap">
+        <header class="section-head">
+          <p class="eyebrow">Grounded next steps</p>
+          <h2 id="next-title">What We Would Improve Next</h2>
+          <p class="section-lede">
+            The lesson is not that agents need more hidden handlers. The lesson is that
+            agent runtimes need better visible methods, better code execution, and better
+            traces.
+          </p>
+        </header>
+
+        <div class="improve-grid" id="improveGrid" aria-label="Planned improvements">
+          <!-- improvement cards injected by app.js -->
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p class="footer-thesis">
+        The runtime validates execution. It does not secretly solve the task.
+      </p>
+      <div class="footer-cols">
+        <div>
+          <p class="footer-label">Result context</p>
+          <p>Fourth place, based on project outcome context. One production run of 100 BitGN Store tasks on <code>gpt-5.5-high</code>.</p>
+        </div>
+        <div>
+          <p class="footer-label">Source of truth</p>
+          <p><code>AGENTS.md</code>, <code>docs/architecture.md</code>, and the run error report. This page is a teardown of those documents, not a separate spec.</p>
+        </div>
+      </div>
+      <p class="footer-fine">Live agent: <a href="https://t.me/andrey_aiweapps" target="_blank" rel="noopener noreferrer"><code>Agent by @andrey_aiweapps</code></a>. No live runtime or prompt files are modified by this page.</p>
+    </div>
+  </footer>
+
+  <noscript>
+    <div class="noscript-note">
+      This teardown uses JavaScript to render its interactive diagrams from data. The
+      headings, prose, and source references above describe the same architecture without
+      it.
+    </div>
+  </noscript>
+
+  <script src="runtime-player.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
